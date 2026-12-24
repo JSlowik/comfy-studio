@@ -1054,17 +1054,32 @@ def _unload_llm():
     return ok
 
 
+def _managed_pause(port):
+    import h3r_router
+    try:
+        router = h3r_router.managed(port)
+        paused = h3r_router.pause(router, lambda: _mem_now().get('gpu_free'))
+        if paused:
+            _LLM_SIZE['unloaded'] = True
+        return paused
+    except h3r_router.HandoffError as exc:
+        raise MemoryFloorError(str(exc)) from None
+
+
 def _llama_state():
     """llama-server's chat model: {"router": bool, "loaded": bool, "ids": [...]}, or None when no llama-server answers. A server
     without router mode (one fixed model, -m) lists its model without a status: it is loaded and cannot be unloaded from here."""
     lp = _llama_port()
     if not lp:
         return None
+    import h3r_router
     try:
-        j = json.loads(_http(f"http://127.0.0.1:{lp}/models", timeout=10))
+        router = h3r_router.managed(lp)
+        j = router('/models') if router else json.loads(_http(f"http://127.0.0.1:{lp}/models", timeout=10))
+    except h3r_router.HandoffError:
+        return {"router": True, "loaded": True, "ids": [], "keyed": True}
     except Exception as e:  # noqa: BLE001
-        # (The router was started with --api-key-file and answered 401): a server that asks for a key.
-        # The studio never reads the agent's key (not from the config, not from the key file): it cannot see or pause the model.
+        # Never send managed credentials to an unrelated keyed server.
         if getattr(e, "code", None) in (401, 403) or re.match(r"HTTP 40[13]\b", str(e)):   # _http: "HTTP 401 from :port/models"
             return {"router": True, "loaded": True, "ids": [], "keyed": True}
         return None
@@ -1141,6 +1156,10 @@ def _unload_llamacpp():
     lp = _llama_port()
     if not lp:
         return False
+    if LIVE:
+        paused = _managed_pause(lp)
+        if paused is not None:
+            return paused
     try:
         j = json.loads(_http(f"http://127.0.0.1:{lp}/models", timeout=10))
     except Exception:
@@ -1466,6 +1485,8 @@ def _queue_and_wait_inner(api, timeout_s=2400, base=None, _retrying=False):
         if _miss:
             raise NodesMissing(_nodes_answer(_miss, _model_kind(api) or "video"))
         _before_job(BASE, api)
+    if LIVE and _need_unload():
+        _managed_pause(_llama_port())  # also guard retries and chat reloads before submission
     try:
         resp = json.loads(_http(BASE + "/prompt", {"prompt": api, "client_id": RUN_CLIENT_ID}))
     except (urllib.error.URLError, ConnectionError) as e:

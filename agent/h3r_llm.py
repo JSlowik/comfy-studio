@@ -88,18 +88,19 @@ def _local(url):
         return False
 
 
+def managed_homes():
+    home = os.path.normpath(hermes_home())
+    yield home
+    parent = os.path.dirname(home)
+    if os.path.normcase(os.path.basename(parent)) == "profiles":
+        yield os.path.dirname(parent)
+
+
 def managed_base_url():
     """Base URL of Hermes's own managed llama.cpp server (runtimes/llamacpp/server.json), or None. Address only.
     Hermes writes the runtime state at the install root, but the MCP servers run with a profile-scoped
     HERMES_HOME (…/profiles/<name>) and miss it there — so the profile's parent root is tried as well."""
-    homes = [hermes_home()]
-    parts = [p for p in re.split(r"[\\/]", homes[0].rstrip("\\/")) if p]
-    if len(parts) >= 3 and parts[-2] == "profiles":
-        first = parts[0]
-        if re.fullmatch(r"[A-Za-z]:", first):          # a bare 'D:' is a relative drive spec: make it absolute
-            first += "\\"
-        homes.append(os.path.join(first, *parts[1:-2]))
-    for h in homes:
+    for h in managed_homes():
         try:
             with open(os.path.join(h, "runtimes", "llamacpp", "server.json"), encoding="utf-8-sig") as f:
                 u = json.load(f).get("base_url")

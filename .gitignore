@@ -7,3 +7,6 @@ outputs/
 models/*.safetensors
 .DS_Store
 Thumbs.db
+/.mmstudio.env
+*.pre-heretic.bak
+*.pre-handoff.bak
