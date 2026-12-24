@@ -100,16 +100,10 @@
       ],
       "properties": {
         "Node name for S&R": "CLIPLoader",
-        "models": [
-          {
-            "name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
-            "url": "https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
-            "directory": "text_encoders"
-          }
-        ]
+        "models": []
       },
       "widgets_values": [
-        "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "qwen3vl_32b_heretic_minimax_h3_nvfp4.safetensors",
         "minimax",
         "default"
       ],

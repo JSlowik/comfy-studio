@@ -1094,10 +1094,10 @@
       "outputs": [],
       "properties": {},
       "widgets_values": [
-        "**qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors** · 15.7 GB\n\n[download](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors)\n\n📁 ComfyUI/models/text_encoders"
+        "**qwen3vl_32b_heretic_minimax_h3_nvfp4.safetensors** · local\n\n📁 ComfyUI/models/text_encoders"
       ],
       "widgets_values_named": {
-        "text": "**qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors** · 15.7 GB\n\n[download](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors)\n\n📁 ComfyUI/models/text_encoders"
+        "text": "**qwen3vl_32b_heretic_minimax_h3_nvfp4.safetensors** · local\n\n📁 ComfyUI/models/text_encoders"
       },
       "color": "#222",
       "bgcolor": "#000"
@@ -1280,21 +1280,15 @@
         "Node name for S&R": "CLIPLoader",
         "cnr_id": "comfy-core",
         "ver": "0.37.0",
-        "models": [
-          {
-            "name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-            "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-            "directory": "text_encoders"
-          }
-        ]
+        "models": []
       },
       "widgets_values": [
-        "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "qwen3vl_32b_heretic_minimax_h3_nvfp4.safetensors",
         "minimax",
         "default"
       ],
       "widgets_values_named": {
-        "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "clip_name": "qwen3vl_32b_heretic_minimax_h3_nvfp4.safetensors",
         "type": "minimax",
         "device": "default"
       },
@@ -1468,20 +1462,14 @@
         "Node name for S&R": "LoraLoaderModelOnly",
         "cnr_id": "comfy-core",
         "ver": "0.37.0",
-        "models": [
-          {
-            "name": "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
-            "url": "https://huggingface.co/drbaph/MiniMax-H3-Turbo-Lora-ComfyUI/resolve/main/minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
-            "directory": "loras"
-          }
-        ]
+        "models": []
       },
       "widgets_values": [
-        "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
+        "video\\minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
         1
       ],
       "widgets_values_named": {
-        "lora_name": "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
+        "lora_name": "video\\minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
         "strength_model": 1
       },
       "color": "#e7e7e7",
@@ -1505,10 +1493,10 @@
       "outputs": [],
       "properties": {},
       "widgets_values": [
-        "**minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors** · 620 MB\n\n[download](https://huggingface.co/drbaph/MiniMax-H3-Turbo-Lora-ComfyUI/blob/main/minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors)\n\n📁 ComfyUI/models/loras"
+        "**minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors** · local\n\n📁 ComfyUI/models/loras/video"
       ],
       "widgets_values_named": {
-        "text": "**minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors** · 620 MB\n\n[download](https://huggingface.co/drbaph/MiniMax-H3-Turbo-Lora-ComfyUI/blob/main/minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors)\n\n📁 ComfyUI/models/loras"
+        "text": "**minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors** · local\n\n📁 ComfyUI/models/loras/video"
       },
       "color": "#222",
       "bgcolor": "#000"
@@ -3362,7 +3350,7 @@
         0.7
       ],
       "widgets_values_named": {
-        "lora_name": "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
+        "lora_name": "video\\minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
         "strength_model": 1
       },
       "color": "#e7e7e7",

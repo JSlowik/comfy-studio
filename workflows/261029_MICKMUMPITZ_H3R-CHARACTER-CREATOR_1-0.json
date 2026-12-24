@@ -131,16 +131,10 @@
       ],
       "properties": {
         "Node name for S&R": "CLIPLoader",
-        "models": [
-          {
-            "name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
-            "url": "https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
-            "directory": "text_encoders"
-          }
-        ]
+        "models": []
       },
       "widgets_values": [
-        "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "qwen3vl_32b_heretic_minimax_h3_nvfp4.safetensors",
         "minimax",
         "default"
       ],
@@ -220,7 +214,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "## Models (in your ComfyUI models folder)\n* [minimax_h3_image_pruned_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors) · 21 GB · 📁 ComfyUI/models/diffusion_models\n* [qwen3vl_32b_minimax_h3_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors) · 27 GB · 📁 ComfyUI/models/text_encoders (the same file as H3 video)\n* [minimax_h3_image_vae_fp16.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/vae/minimax_h3_image_vae_fp16.safetensors) · 1.2 GB · 📁 ComfyUI/models/vae\nMiniMax H3 Community License applies (LICENSE_MiniMax-H3.txt in this folder). Pruned = text-to-image and editing only."
+        "## Models (in your ComfyUI models folder)\n* [minimax_h3_image_pruned_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors) · 21 GB · 📁 ComfyUI/models/diffusion_models\n* **qwen3vl_32b_heretic_minimax_h3_nvfp4.safetensors** · local · 📁 ComfyUI/models/text_encoders (the same file as H3 video)\n* [minimax_h3_image_vae_fp16.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/vae/minimax_h3_image_vae_fp16.safetensors) · 1.2 GB · 📁 ComfyUI/models/vae\nMiniMax H3 Community License applies (LICENSE_MiniMax-H3.txt in this folder). Pruned = text-to-image and editing only."
       ],
       "title": "Models"
     },

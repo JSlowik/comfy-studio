@@ -11,7 +11,7 @@
  },
  "9": {
   "inputs": {
-   "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+   "clip_name": "qwen3vl_32b_heretic_minimax_h3_nvfp4.safetensors",
    "type": "minimax",
    "device": "default"
   },
@@ -40,7 +40,7 @@
  },
  "15": {
   "inputs": {
-   "lora_name": "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
+   "lora_name": "video\\minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
    "strength_model": 1,
    "model": [
     "960",

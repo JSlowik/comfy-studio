@@ -66,10 +66,9 @@ DEFAULT_SERVER = f"http://127.0.0.1:{int(os.environ.get('H3R_CREATOR_PORT', str(
 # (sha256 08265f30...985c5ebe, 155,109,896 B), on steps 1-3 of 6 = the split used by the step-500 / 700 / 800 evals. Was step 300 on all
 # 6 steps (step 300: all-steps does not blur with the control; seam 2.01 vs 2.35 for steps 1-3); all later evals used steps 1-3.
 H3I_DIT = "minimax_h3_image_pruned_int8_convrot.safetensors"
-# The picture jobs use the video workflows' nvfp4 text encoder (15.7 GB instead of 27 GB): a picture <->
-# video switch then keeps the text encoder, and in an A/B it was as fast with a face match of 0.59 vs 0.51 (int8, same refs).
-# H3R_IMAGE_TE=qwen3vl_32b_minimax_h3_int8_convrot.safetensors brings back the int8 one.
-H3I_TE = os.environ.get("H3R_IMAGE_TE", "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors")
+# Share the local Heretic encoder with the video workflows. Keep explicit overrides available.
+H3I_LOCAL_TE = "qwen3vl_32b_heretic_minimax_h3_nvfp4.safetensors"
+H3I_TE = os.environ.get("H3R_IMAGE_TE", H3I_LOCAL_TE)
 # Reference pictures (character sheets, portraits, place pictures) go up at a 1024 short edge: the text encoder sees them at 1024
 # anyway, and ComfyUI's reference latents (up to a 2048 short edge) were the slow part. Measured: a still 33 s -> 17 s warm,
 # 109 s -> 25 s after a start (5376x3072 sheets), the face match no lower. H3R_REF_SHORT=0 sends them as they are.
@@ -582,10 +581,9 @@ _TE_LIST = {}
 
 
 def fit_text_encoder(base, api):
-    """The picture jobs ask for the nvfp4 text encoder (the one the video workflows already use, so every studio install
-    has it). When this ComfyUI does not list it but has the int8 one, the job uses the int8 one instead, with a note once."""
+    """Never silently substitute INT8 for the local Heretic encoder. Keep the stock fallback for other overrides."""
     want = {k for k, v in api.items() if v.get("class_type") == "CLIPLoader" and v.get("inputs", {}).get("clip_name") == H3I_TE}
-    if not want or H3I_TE == H3I_TE_INT8:
+    if not want or H3I_TE in (H3I_LOCAL_TE, H3I_TE_INT8):
         return api
     if base not in _TE_LIST:
         try:

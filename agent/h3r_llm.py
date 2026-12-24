@@ -89,13 +89,25 @@ def _local(url):
 
 
 def managed_base_url():
-    """Base URL of Hermes's own managed llama.cpp server (runtimes/llamacpp/server.json), or None. Address only."""
-    try:
-        with open(os.path.join(hermes_home(), "runtimes", "llamacpp", "server.json"), encoding="utf-8-sig") as f:
-            u = json.load(f).get("base_url")
-        return u if isinstance(u, str) and _local(u) else None
-    except (OSError, ValueError, AttributeError):
-        return None
+    """Base URL of Hermes's own managed llama.cpp server (runtimes/llamacpp/server.json), or None. Address only.
+    Hermes writes the runtime state at the install root, but the MCP servers run with a profile-scoped
+    HERMES_HOME (…/profiles/<name>) and miss it there — so the profile's parent root is tried as well."""
+    homes = [hermes_home()]
+    parts = [p for p in re.split(r"[\\/]", homes[0].rstrip("\\/")) if p]
+    if len(parts) >= 3 and parts[-2] == "profiles":
+        first = parts[0]
+        if re.fullmatch(r"[A-Za-z]:", first):          # a bare 'D:' is a relative drive spec: make it absolute
+            first += "\\"
+        homes.append(os.path.join(first, *parts[1:-2]))
+    for h in homes:
+        try:
+            with open(os.path.join(h, "runtimes", "llamacpp", "server.json"), encoding="utf-8-sig") as f:
+                u = json.load(f).get("base_url")
+            if isinstance(u, str) and _local(u):
+                return u
+        except (OSError, ValueError, AttributeError):
+            pass
+    return None
 
 
 def candidates(ollama_port=11434):
