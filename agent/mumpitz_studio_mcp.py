@@ -491,7 +491,7 @@ UPSCALE_SIZE = (2688, 1536)
 # Stills (Kandinsky ImageSR 2.0 beat SeedVR2 and K6 on stills): UPSCALER's CLI
 # upscale_ksr_image.py <img...> --out <dir> --scale 2|4 [--fs]; own ComfyUI on :8186 started and stopped by it, ONE JSON line
 # {"ok", "results": [{"input", "out", "plain", "fs", "size", "seconds"}], "error"}; never overwrites. H3R_IMAGE_UPSCALE_CMD = JSON list.
-IMAGE_UPSCALE_CMD = json.loads(os.environ.get("H3R_IMAGE_UPSCALE_CMD", "null") or "null")   # not configured = upscale_image is off
+IMAGE_UPSCALE_CMD = json.loads(os.environ.get("H3R_IMAGE_UPSCALE_CMD", "null") or "null")   # overrides native ComfyUI ImageSR
 IMAGE_UPSCALE_NAME = "Kandinsky ImageSR 2.0"
 SECONDS_PER_UPSCALE = 660                             # K6 2x + detail split ~11 min per 5 s shot (one 96 GB card)
 # the registry Kandinsky 6 node pack (0.1.2) has no low-memory decode, so each 57-frame piece is decoded
@@ -2063,6 +2063,8 @@ def _job_kind(api):
     cts = {str(n.get("class_type", "")) for n in (api or {}).values() if isinstance(n, dict)}
     if any(c.startswith("H3RKandinsky6") or c.startswith("Kandinsky6") for c in cts):
         return "upscale"
+    if "KandinskyImageSRScheduler" in cts:
+        return "image_upscale"
     files = " ".join(_model_kind(api) or ())
     # (A video render was once refused as a picture job): both kinds load the qwen3vl text encoder, so the
     # picture model (minimax_h3_image) decides; another minimax_h3 model (ref2va, video VAE) or a video node means video
@@ -12544,6 +12546,35 @@ def finish_shot(movie, shot):
     return out_
 
 
+def _native_imagesr(src, out_dir, scale, detail):
+    import numpy as np
+    from PIL import Image, ImageOps
+    import h3r_imagesr as sr
+    import h3r_location360 as hl
+
+    with Image.open(src) as im:
+        source = ImageOps.exif_transpose(im).convert("RGB")
+    w, h = source.size
+    width, height = w * scale, h * scale
+    # Tiling bounds model memory, but merge, colour transfer and detail split still use full frames.
+    if min(width, height) < 64 or max(width, height) > 16384 or width * height > 32 * 1024**2:
+        return {"ok": False, "error": f"ImageSR output {width}x{height} exceeds the supported range (64–16384 per side, 32 MP max)."}
+    step = 16 // scale  # VAE and transformer grid; crop the padding off after decoding
+    pixels = np.pad(np.asarray(source), ((0, -h % step), (0, -w % step), (0, 0)), mode="edge")
+    name = hl._upload_png(BASE, pixels, "imagesr")
+    files, _ = _queue_and_wait(sr.graph(name, w, h, scale, detail), timeout_s=1800, base=BASE)
+    if len(files) != 1:
+        return {"ok": False, "error": f"Expected one ImageSR result, got {len(files)}."}
+    result = Image.fromarray(hl._fetch_img(BASE, files[0]))
+    if result.size != (width, height):
+        return {"ok": False, "error": f"ImageSR returned {result.width}x{result.height}, expected {width}x{height}."}
+    stem = os.path.splitext(os.path.basename(src))[0]
+    out = _free_name(_inside(os.path.join(out_dir, f"{stem}_up{scale}x.png")))
+    with open(out, "xb") as fp:
+        result.save(fp, "PNG")
+    return {"ok": True, "results": [{"out": out, "size": [width, height]}]}
+
+
 def upscale_image(movie, image, scale=2, detail=True):
     """Upscale a still (character sheet, portrait, place picture) 2x or 4x with Kandinsky ImageSR 2.0; detail=True adds the detail
     split (the fine detail from the upscale, shapes and colours from the original). The original stays; the copy goes to
@@ -12566,8 +12597,6 @@ def upscale_image(movie, image, scale=2, detail=True):
         im.resize((im.width * scale, im.height * scale), Image.LANCZOS).save(out)
         res = {"ok": True, "results": [{"out": out, "size": [im.width * scale, im.height * scale]}], "dry": True}
     else:
-        if not IMAGE_UPSCALE_CMD:
-            return {"ok": False, "error": "no still upscaler configured (H3R_IMAGE_UPSCALE_CMD)"}
         why = _gpu_free()
         if why:
             return {"ok": False, "error": "GPU not free: " + "; ".join(why), "tell_user": "The GPU is busy right now. I can try again later."}
@@ -12575,18 +12604,21 @@ def upscale_image(movie, image, scale=2, detail=True):
             _free(BASE)                               # the video model leaves the card first
         if CREATOR_PORT != RENDER_PORT and _server_up(CBASE):
             _free(CBASE)
-        _book("START", f"{movie}: upscale still {os.path.basename(src)} ({IMAGE_UPSCALE_NAME} {scale}x, own ComfyUI), ~1 min")
+        _book("START", f"{movie}: upscale still {os.path.basename(src)} ({IMAGE_UPSCALE_NAME} {scale}x), ~1 min")
         try:
-            _llm_room("image_upscale")                     # its own ComfyUI loads the ImageSR models
-            r = subprocess.run([*IMAGE_UPSCALE_CMD, src, "--out", out_dir, "--scale", str(scale), *(["--fs"] if detail else [])],
-                               capture_output=True, text=True, timeout=1800)
-            line = next((l for l in reversed(r.stdout.strip().splitlines()) if l.strip().startswith("{")), None)
-            try:
-                res = json.loads(line) if line else {}
-            except ValueError:
-                res = {}
-            if r.returncode or not res.get("ok"):
-                res = {"ok": False, "error": res.get("error") or (r.stderr or r.stdout).strip()[-600:] or f"upscaler exit {r.returncode}"}
+            if not IMAGE_UPSCALE_CMD:
+                res = _native_imagesr(src, out_dir, int(scale), detail)  # Studio queue includes the memory guards
+            else:
+                _llm_room("image_upscale")
+                r = subprocess.run([*IMAGE_UPSCALE_CMD, src, "--out", out_dir, "--scale", str(scale), *(["--fs"] if detail else [])],
+                                   capture_output=True, text=True, timeout=1800)
+                line = next((l for l in reversed(r.stdout.strip().splitlines()) if l.strip().startswith("{")), None)
+                try:
+                    res = json.loads(line) if line else {}
+                except ValueError:
+                    res = {}
+                if r.returncode or not res.get("ok"):
+                    res = {"ok": False, "error": res.get("error") or (r.stderr or r.stdout).strip()[-600:] or f"upscaler exit {r.returncode}"}
         finally:
             _book("END", f"{movie}: upscale still {os.path.basename(src)}")
     if not res.get("ok"):
@@ -12867,7 +12899,7 @@ def post_look(movie=None, shot=None, scene=None, look="film", file=None):
 # ------------------------------------------------------------------ files the user brings
 def import_file(movie, path, kind=None, name=None, real_person=None, consent=None, convert=False, use_largest_face=False):
     """Check a user's file and COPY it into the movie's input folder under a clean name (the original is never changed).
-    kind: photo | outfit | sheet | portraits | fullbody | place | audio | clip. real_person / consent: the user's answers."""
+    kind: photo | restoration | outfit | sheet | portraits | fullbody | place | audio | clip. real_person / consent: the user's answers."""
     import h3r_files as hf
     m = _load(movie)
     path = os.path.abspath(os.path.expanduser(str(path).strip().strip('"')))
@@ -12884,7 +12916,7 @@ def import_file(movie, path, kind=None, name=None, real_person=None, consent=Non
         return {"ok": False, "file": path, "problems": c["problems"], "warnings": c["warnings"], "info": c["info"],
                 "tell_user": "I can't use this file yet: " + " ".join(c["problems"])}
     needs = [q for q in c.get("needs", []) if not q.startswith("CONSENT")]
-    if needs and not (use_largest_face and kind == "photo"):
+    if needs and not (use_largest_face and kind in ("photo", "restoration")):
         return {"ok": False, "needs_answer": needs, "info": c["info"], "tell_user": needs[0]}
     vnote = ""
     if kind == "audio" and _qtts_on():      # readiness first, so the consent question never leads nowhere
@@ -14581,11 +14613,16 @@ def make_place_picture(movie, description, scene=None, image=None, seed=101, peo
 # Picture edits: H3-Image gets the picture as <Picture 1> and one change in visible words; everything else stays (probe:
 # a smile, a bench removed, a sweater colour, each in ~8 s, the rest of the picture kept). Never overwrites: <name>_editN.png.
 # A character sheet edit passes the portraits too (the same face) and becomes a new picked version only when the user keeps it.
-EDIT_MAX_PIXELS = STILL_SIZES["16:9"][0] * STILL_SIZES["16:9"][1]   # never above the source; H3R_STILL_SIZE=small -> ~1920x1088
+EDIT_MAX_PIXELS = STILL_SIZES["16:9"][0] * STILL_SIZES["16:9"][1]   # default edits only; never enlarge the source
+EDIT_MP_MIN, EDIT_MP_MAX = 0.1, 16
 EDIT_REST_LIMIT = 0.6        # share of the picture that changed clearly; above it the edit made a new picture instead of a change
 
 
-def _edit_size(w, h):
+def _edit_size(w, h, target_mp=None):
+    if target_mp is not None:
+        # Match ComfyUI Auto MP / Match Picture 1: binary MP, nearest 32 per side.
+        scale = math.sqrt(target_mp * 1024 * 1024 / (w * h))
+        return round(w * scale / 32) * 32, round(h * scale / 32) * 32
     s = min(1.0, (EDIT_MAX_PIXELS / float(w * h)) ** 0.5)
     return max(256, int(w * s) // 16 * 16), max(256, int(h * s) // 16 * 16)
 
@@ -14761,14 +14798,20 @@ def _edit_compare(src, dst, folder=None):
         return None
 
 
-def edit_picture(movie, change, picture=None, character=None, seed=101):
+def edit_picture(movie, change, picture=None, character=None, seed=101, target_mp=None, pixel_drift_fix=None):
     """Change ONE thing in a picture that is otherwise right (an expression, an object added or taken away, a colour, a clothing
     detail, a small prop): the picture goes in as it is, only the named change happens. picture = a still, a place picture or an
     imported file (path or input id); character = their picked sheet instead. change = what should be different, in visible words
     ('she smiles', 'remove the bench; the platform boards continue there', 'his jacket is dark green'). For a still also a new pose or
     framing ('she sits down on the bench'): the earlier still goes in with the characters' sheets and portraits as references.
     Another place or person = make_still / make_place_picture instead.
+    target_mp requests native H3 generation at the source aspect; omit it to keep the original file dimensions.
+    pixel_drift_fix aligns small frame shifts after sizing. Automatic only for restoration imports.
     Never overwrites: the result is <name>_editN.png. A sheet edit is used only after keep_edit."""
+    if pixel_drift_fix is not None and not isinstance(pixel_drift_fix, bool):
+        return {"ok": False, "error": "pixel_drift_fix must be a boolean."}
+    if target_mp is not None and (type(target_mp) not in (int, float) or not EDIT_MP_MIN <= target_mp <= EDIT_MP_MAX):
+        return {"ok": False, "error": f"target_mp must be a number from {EDIT_MP_MIN} to {EDIT_MP_MAX}."}
     m = _load(movie)
     ch = str(change or "").strip().rstrip(".")
     if not ch:
@@ -14796,8 +14839,17 @@ def edit_picture(movie, change, picture=None, character=None, seed=101):
     except (ValueError, PermissionError) as e:
         return {"ok": False, "error": str(e)}
     from PIL import Image
-    sw, sh = Image.open(src).size
-    W, H = _edit_size(sw, sh)
+    with Image.open(src) as source:
+        sw, sh = source.size
+    W, H = _edit_size(sw, sh, target_mp)
+    if target_mp is not None and (min(W, H) < 256 or max(W, H) > 16384):
+        return {"ok": False, "error": f"target_mp gives {W}x{H} at this aspect ratio; each side must be 256 to 16384 pixels."}
+    details = {"target_mp": target_mp, "render_size": [W, H]} if target_mp is not None else {}
+    if pixel_drift_fix is None:
+        source_path = os.path.normcase(os.path.abspath(src))
+        pixel_drift_fix = kind == "picture" and any(
+            item.get("kind") == "restoration" and os.path.normcase(os.path.abspath(item["file"])) == source_path
+            for item in m.get("inputs", {}).values())
     face = None
     if kind == "sheet":
         c = m["characters"][key]
@@ -14825,13 +14877,16 @@ def edit_picture(movie, change, picture=None, character=None, seed=101):
         want_people = None if pl.get("people") else 0
 
     def render(sd, out):
+        alignment = {}
         if not LIVE:
             im = Image.open(src).convert("RGB")
             im.thumbnail((W // 2, H // 2))
             from PIL import ImageDraw
             ImageDraw.Draw(im).text((12, 12), "stand-in edit (dry run)\n" + ch[:80], fill=(255, 255, 255))
             im.save(out)
-            return 0
+            if pixel_drift_fix:
+                alignment["pixel_drift_fix"] = {"applied": False, "reason": "dry run"}
+            return 0, alignment
         _maybe_unload_llm()
         if CREATOR_PORT != RENDER_PORT:
             _free(BASE)
@@ -14849,10 +14904,15 @@ def edit_picture(movie, change, picture=None, character=None, seed=101):
                 api["5"]["inputs"][f"images.image_{j + 2}"] = [f"4{j}", 0]
             files_, _ = hl._queue_and_wait(CBASE, api)
             im = Image.fromarray(hl._fetch_img(CBASE, files_[0]))
-            if im.size != (sw, sh):
+            if target_mp is not None and im.size != (W, H):
+                raise RuntimeError(f"H3 returned {im.width}x{im.height}, expected {W}x{H} for target_mp={target_mp}.")
+            if target_mp is None and im.size != (sw, sh):
                 im = im.resize((sw, sh), Image.LANCZOS)     # the same size as the original (it may be an upscaled one)
+            if pixel_drift_fix:
+                from h3r_pixel_drift import align_edit
+                im, alignment["pixel_drift_fix"] = align_edit(src, im)
             im.save(out)
-            return time.time() - t0
+            return time.time() - t0, alignment
         finally:
             if CREATOR_PORT != RENDER_PORT and sys.exc_info()[0] is not None:   # after a good job the memory rule (_after_job) decides
                 _free(CBASE)
@@ -14866,25 +14926,29 @@ def edit_picture(movie, change, picture=None, character=None, seed=101):
     for attempt in range(1 + VISION_REROLLS):
         sd = int(seed) + attempt
         dst = _edit_name(m, src)
-        secs += render(sd, dst)
+        elapsed, alignment = render(sd, dst)
+        secs += elapsed
         whole = _edit_rest_changed(src, dst)          # before the rest is put back: did the model make a new picture?
-        kr = (_edit_keep_rest(src, dst) if EDIT_KEEP_REST and whole <= EDIT_REST_LIMIT and not big
+        # Keep-rest composites onto the original canvas, which would discard a native MP edit.
+        kr = (_edit_keep_rest(src, dst) if target_mp is None and EDIT_KEEP_REST and whole <= EDIT_REST_LIMIT and not big
               else {"changed_area": None, "kept_rest": False})
         rest = whole
         look = ({"verdict": "no data", "why": "dry run"} if not LIVE or m.get("look") == "stylized"
                 else _vision_edit(m, ch, dst, kind, sd, eid, want_people))
         bad = ("the edit changed most of the picture instead of one thing" if rest > EDIT_REST_LIMIT and not big else
                look.get("why") if look.get("verdict") == "reroll" else None)
-        tries.append({"file": dst, "seed": sd, "rest_changed": rest, "look": look, "problem": bad, **kr})
+        tries.append({"file": dst, "seed": sd, "rest_changed": rest, "look": look, "problem": bad, **kr, **alignment})
         if not bad or look.get("verdict") == "agent look":
             break
     best = next((x for x in reversed(tries) if not x["problem"]), tries[-1])
-    rec = {"id": eid, "kind": kind, "key": key, "source": src, "file": best["file"], "change": ch, "seed": best["seed"],
+    if pixel_drift_fix:
+        details["pixel_drift_fix"] = best["pixel_drift_fix"]
+    rec = {"id": eid, "kind": kind, "key": key, "source": src, "file": best["file"], "change": ch, "seed": best["seed"], **details,
            "tries": [x["file"] for x in tries], "kept": False, "made": _now()}
     edits.append(rec)
     _log(m, f"edit {eid} ({kind}) {os.path.basename(best['file'])}")
     _save(m)
-    out = {"ok": True, "edit": eid, "picture": best["file"], "original": src, "kind": kind, "seconds": round(secs, 1),
+    out = {"ok": True, "edit": eid, "picture": best["file"], "original": src, "kind": kind, "seconds": round(secs, 1), **details,
            "prompt_sent": prompt, "rest_changed": best["rest_changed"],
            "changed_area": best.get("changed_area"), "rest_kept_exactly": best.get("kept_rest", False),
            "about_rest": ("Outside the changed area the original's pixels were put back: the rest of the picture is exactly the "
@@ -15089,7 +15153,11 @@ TOOLS = {
                                    "THIS picture changed ('change', 'modify', 'make her ...'); make_still only for a brand-new "
                                    "picture or another place or person. Never overwrites "
                                    "(<name>_editN.png); show both side by side; keep_edit only when the user wants it.",
-                     S(movie=STR, change=STR, picture=o(STR), character=o(STR), seed=o(INT))),
+                     S(movie=STR, change=STR, picture=o(STR), character=o(STR), seed=o(INT),
+                       pixel_drift_fix=o({"type": "boolean", "description": "Align small global shifts to the source. Defaults on for restoration imports only. Set false for intentional reframing or pose changes."}),
+                       target_mp=o({**NUM, "minimum": EDIT_MP_MIN, "maximum": EDIT_MP_MAX,
+                                    "description": "Native H3 edit MP at source aspect; omit to keep original size. Only set when requested. "
+                                                   "Uses 1024² pixels/MP, rounded to 32 px per side. No upscaler or source-pixel compositing."}))),
     "keep_edit": (keep_edit, "Use an edit from now on (the user said yes): a still / place picture replaces the original in use, a sheet "
                              "edit becomes the character's new picked version. The original stays; undo_edit goes back.",
                   S(movie=STR, edit=STR)),
@@ -15364,12 +15432,13 @@ TOOLS = {
                                  "Answers at once, also while a render runs. Never stops anyone else's job.", S(movie=o(STR))),
     "import_file": (import_file, "Check a file the user gives you (photo, outfit picture, character sheet, portrait pair, place picture, "
                                  "audio / voice, existing clip) and COPY it into the movie under a clean name; the original is never changed. "
+                                 "For a small single portrait to edit, explicitly use kind='restoration' (256 px short side minimum, original pixels, not a character reference). "
                                  "It answers with problems, questions (real person? consent? convert?) or the new input id (IN01 ...). "
                                  "Pass the user's answers back: real_person, consent (only the user's own words; not needed when real_person=false), convert, use_largest_face. path may be a FOLDER: every picture in it is "
                                  "imported, kind guessed from the name / faces (kind is then ignored), the reply lists which is which. "
                                  "A video the user filmed of themselves acting a moment = kind 'acting'; a camera / blocking video (Blender "
                                  "gray box, rough phone layout) = kind 'layout'; both then go into add_shot(reference_video=IN..).",
-                    S(movie=STR, path=STR, kind=o({"type": "string", "enum": ["photo", "outfit", "sheet", "portraits", "fullbody", "place", "audio", "clip",
+                    S(movie=STR, path=STR, kind=o({"type": "string", "enum": ["photo", "restoration", "outfit", "sheet", "portraits", "fullbody", "place", "audio", "clip",
                                                                             "acting", "layout"]}),
                       name=o(STR), real_person=o({"type": "boolean"}), consent=o({"type": "boolean"}), convert=o({"type": "boolean"}),
                       use_largest_face=o({"type": "boolean"}))),

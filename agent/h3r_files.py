@@ -32,6 +32,9 @@ MAX_BYTES = {"image": 60 * 2 ** 20, "audio": 200 * 2 ** 20, "video": 4 * 2 ** 30
 KINDS = {
     "photo": {"media": "image", "min_short": 512, "good_short": 1024, "faces": (1, 1), "person": True,
               "use": "identity photo for create_character (photo=...)"},
+    # Explicit only. Keep separate from identity references; 256 is the native edit floor.
+    "restoration": {"media": "image", "min_short": 256, "good_short": 1024, "faces": (1, 1), "person": True,
+                    "use": "original-size photo for edit_picture (picture=...); fine details may be reconstructed"},
     "outfit": {"media": "image", "min_short": 512, "good_short": 1024, "faces": None, "person": True,
                "use": "outfit picture for create_character (outfit_photo=...); then the description holds no clothes"},
     "sheet": {"media": "image", "min_short": 768, "good_short": 1152, "faces": (3, 99), "aspect": (1.4, 2.2), "person": True,
@@ -284,10 +287,10 @@ def check(path, kind, faces_fn=None, ffmpeg=None):
                         lo, hi = spec["faces"]
                         if n < lo:
                             out["problems"].append("I can't find a face in this picture. For an identity photo I need one person, face clearly "
-                                                   "visible, facing the camera or turned slightly, in good light." if kind == "photo"
+                                                   "visible, facing the camera or turned slightly, in good light." if kind in ("photo", "restoration")
                                                    else f"I find {n} face(s); a {kind} should show the person {lo}+ times")
                         elif n > hi:
-                            if kind == "photo":
+                            if kind in ("photo", "restoration"):
                                 out.setdefault("needs", []).append(
                                     f"I see {n} faces. Which person is the character? Please crop the photo to that one person and give it "
                                     "to me again, or say 'the largest face' and I use that one.")
@@ -332,7 +335,7 @@ def check(path, kind, faces_fn=None, ffmpeg=None):
             out["warnings"].append("ffmpeg not found; I could not measure the length")
     if spec["person"] and media in ("image", "video", "audio"):
         has_face = out["info"].get("faces", 1 if media != "image" else 0) > 0
-        if has_face or media == "audio":
+        if has_face or media == "audio" or kind == "restoration":
             out.setdefault("needs", []).append("CONSENT: does this show (or is this the voice of) a real person? If yes: did that person agree "
                                                "that you use their face / voice for this? I import it only with a yes.")
     out["ok"] = not out["problems"]
