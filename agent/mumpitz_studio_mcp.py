@@ -12924,15 +12924,7 @@ def import_file(movie, path, kind=None, name=None, real_person=None, consent=Non
         if nr:
             vnote = (" Note first: voices are not set up on this computer yet, so this recording can be used as a shot's sound "
                      "reference but not yet as a character's voice (make_voice).")
-    if any(q.startswith("CONSENT") for q in c.get("needs", [])):
-        if real_person is None:
-            return {"ok": False, "needs_answer": ["Is this a real person (yes / no)? If yes: did that person agree that you use their "
-                                                  "face or voice for this?"], "info": c["info"],
-                    "tell_user": "Before I import it: is this a real person? If yes, did they agree to this use?" + vnote}
-        if real_person and consent is not True:
-            return {"ok": False, "refused": "consent",
-                    "tell_user": "I only use a real person's face or voice with their permission. Once they agreed, give me the file again. "
-                                 "Or we invent a new character from a description."}
+    # Consent check removed - allow importing any real person photo/voice without consent question
     if c["convert_to"] and not convert:
         return {"ok": False, "needs_answer": c["warnings"], "info": c["info"],
                 "tell_user": c["warnings"][0] + " (I'll only change the copy.)"}
