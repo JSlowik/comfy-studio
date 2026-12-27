@@ -76,13 +76,16 @@ A quiet street on the edge of a small town in rural Japan at clear midday: small
 
 Film grain, halation, gate weave: **not in the prompt** (in-model grain crawls between frames; it also costs the upscale). Add them in the grade (the Shibuwaka final used a DCTL + a grain plate at Overlay 15 %).
 
-## 5. THIS SHOT skeleton (unchanged from the anime pack)
+## 5. THIS SHOT skeleton (H3 Ref2VA)
 ```
 subject_definitions:
 <Subject 1> is NAME in <Picture 1>, a real … (age, build, skin, hair, outfit).
 
 summary:
 [reference generation] WHAT HAPPENS, one sentence.
+
+retention_analysis:
+<Subject 1> (appears in [Shot 1]): fully_preserved - identity and distinctive appearance.
 
 detailed_description:
 {STYLE}
@@ -97,6 +100,12 @@ AMBIENCE and every sound in order.
 non_diegetic_music:
 N/A
 ```
+In Studio, supply plain shot fields, not this entire block. The shot builder adds the six sections. A sheet and portrait pair
+can jointly define one subject. Add a separate retention row for each independently defined asset. The opening picture is a
+framing guide unless pinned; layout-only ControlNet and pinned voice lines are not numbered video or audio references.
+Use `show_prompt` to inspect effective preset text and picture order. A 360 view is planned until render time; check the
+per-take log for the submitted prompt if projection fails. Custom styles are not rewritten.
+
 Camera sizes that keep faces alive at 1344×768: close-up, medium close-up, medium shot. A wide shot with a face 60 px tall stays mushy at any output size (head-size-in-frame problem, HF #30, FaceRefine README) → cut to a closer shot or shoot the wide without a readable face.
 
 ## 6. Footnote: anime → real conversion (not used in this project; kept for one that starts from drawings)

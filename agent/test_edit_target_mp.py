@@ -47,6 +47,11 @@ class EditOutput(unittest.TestCase):
         node = next(n["inputs"] for n in graph.values() if n["class_type"] == "MiniMaxH3ImageConditioning")
         self.assertEqual((node["width"], node["height"]), size)
         self.assertIn("images.image_1", node)
+        self.assertEqual(node["prompt"], result["prompt_sent"])
+        self.assertIn("The target image", node["prompt"])
+        if self.args["picture"].startswith("IN"):
+            self.assertIn("restoration", node["prompt"])
+            self.assertIn("exposure", node["prompt"])
         return result
 
     def drift_case(self, shift, restoration=True, **kwargs):

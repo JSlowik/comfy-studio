@@ -5096,9 +5096,30 @@ DEFAULT_EXPRESSION_RE = (r"\b(unsmiling|smiling|smiles?|stern|solemn|grim|severe
                          r"sorrowful|mournful|melancholy|thin-lipped|tight-lipped|stony|expression|grinning|laughing)\b")
 
 
-def _this_shot(m, shot):
-    """The pack's THIS SHOT format, built in code: subject definitions with picture numbers, summary, the shot, sound."""
+def _shot_refs(m, shot, place):
+    """Allocate once, in graph order. Back-view compaction happens after all slots are filled."""
+    n = 2 * len(shot["characters"]) + 1 + int(bool(place))
+    start = n if shot.get("start_frame") else None
+    props = _prop_refs(m, shot, n + int(bool(start)))
+    return {"place": place, "start": start, "props": [p for p in props if "n" in p],
+            "skipped": next((p["skipped"] for p in props if "skipped" in p), [])}
+
+
+def _preview_refs(m, shot):
+    # Plan the 360 view without projecting pixels or writing files. At render time use the actual result.
+    try:
+        place = _location_ref(m, shot, None)
+    except (ValueError, KeyError, ImportError):
+        place = None
+    return _shot_refs(m, shot, place or _place_ref(m, shot))
+
+
+def _this_shot(m, shot, refs=None):
+    """Six Ref2VA sections. Sheet/portrait pairs are inline sources for one cast identity."""
+    if refs is None:
+        refs = _preview_refs(m, shot)
     lines = ["subject_definitions:"]
+    retention = []
     back_b = BACKVIEW == "b" and _back_view(shot)
     for i, cname in enumerate(shot["characters"]):
         c = m["characters"][cname]
@@ -5110,20 +5131,60 @@ def _this_shot(m, shot):
             parts = [x for x in re.split(r"\s*[,;]\s*", str(c.get("description") or "")) if x and not re.search(DEFAULT_EXPRESSION_RE, x, re.I)]
             c = dict(c, description=", ".join(parts))
         lines.append(_subject_line(i, c))
-    if not shot["characters"]:
-        lines.append("none: the shot shows the place and the things in it, an empty scene without people.")
+        retention.append(f"<Subject {i + 1}> (appears in [Shot 1]): fully_preserved - identity and distinctive appearance.")
     sub = lambda s: _subjects(m, shot, s)
-    vr = _video_ref_text(shot)
+    vr = _video_ref_text(m, shot)
+    lines.extend(vr["definitions"])
+    retention.extend(vr["retention"])
+    details = []
+    place = refs["place"]
+    if place:
+        label = f"<Picture {place['picture_n']}>"
+        lines.append(f"{label} supplies the setting and its visible landmarks.")
+        retention.append(f"{label} ([Shot 1]): partially_preserved - the setting and materials, seen from this camera.")
+        details.append(place["shot_text_addition"])
+    if refs["start"]:
+        label = f"<Picture {refs['start']}>"
+        if START_PIN:
+            vr["tasks"].insert(0, "keyframe completion")
+            lines.append(f"{label} is the first frame of [Shot 1].")
+            retention.append(f"{label} ([Shot 1] first frame): fully_preserved - opening pose, framing and light.")
+            details.append(f"The shot begins from {label} and plays on from it.")
+        else:
+            lines.append(f"{label} guides the opening composition and exposure of [Shot 1].")
+            retention.append(f"{label} ([Shot 1]): partially_preserved - opening framing and light adapt to the action.")
+            details.append(f"The opening framing and light follow {label}.")
+        vr["summary"] += f" The opening follows {label}."
+    for prop in refs["props"]:
+        label = f"<Picture {prop['n']}>"
+        lines.append(f"{label} supplies the appearance of the {prop['name']}.")
+        retention.append(f"{label} ([Shot 1]): fully_preserved - the {prop['name']}'s shape, materials and markings.")
+        details.append(prop["text"])
+    if len(lines) == 1:
+        lines.append("N/A")
+    tag = "[" + " + ".join(vr["tasks"]) + "]"
+    summary = _sentence(sub(_summary_text(m, shot))) + vr["summary"]
+    if not shot["characters"]:
+        summary += " The shot shows the place and the things in it, an empty scene without people."
     if back_b:
         pp = _poss(m, shot["characters"][0])            # his / her, or 'the' when unknown
         back_line = (f"From the first frame, <Subject 1> is seen from behind: the back of {pp} head, {pp} hair and {pp} shoulders "
                      "face the camera. ")
-        vr = dict(vr, tag=((vr.get("tag") or "") + " " + back_line).strip())    # after the mode tag, first in the summary
-    if vr["subject"]:
-        lines.append(vr["subject"])
-    return "\n".join(lines) + (
-        f"\n\nsummary:\n{vr['tag']} {_sentence(sub(_summary_text(m, shot))) if vr['summary'] else sub(_summary_text(m, shot))}{vr['summary']}{vr['retention']}\n\ndetailed_description:\n{{STYLE}}\n\n{{WORLD}}\n\n"
-        f"[Shot 1] {sub(_coverage(m, shot))}{vr['camera']}{_sentence(sub(shot['camera']))}{_frame_desc(m, shot)}{_vehicle_view(m, shot)}{(' ' + shot['_location_text']) if shot.get('_location_text') else ''} {vr['action']}{sub(shot['action'])}{(' ' + sub(_beat_once(m, shot)).rstrip('.') + '.') if _beat_once(m, shot) else ''}{(' ' + sub(shot['background'])) if shot.get('background') else ''}{_carried(m, shot)}{_spoken(m, shot)}{_one_take(m, shot)}\n\noverall_soundscape:\n{_soundscape(m, shot, sub)}\n\nnon_diegetic_music:\nN/A")
+        summary = back_line + summary
+    lines.extend(["", "summary:", f"{tag} {summary}", "", "retention_analysis:"])
+    lines.extend(retention or ["N/A"])
+    beat = _beat_once(m, shot)
+    staging = f"{sub(_coverage(m, shot))}{vr['camera']}{_sentence(sub(shot['camera']))}{_frame_desc(m, shot)}{_vehicle_view(m, shot)}"
+    action = vr['action'] + sub(shot['action'])
+    if beat:
+        action += ' ' + sub(beat).rstrip('.') + '.'
+    if shot.get('background'):
+        action += ' ' + sub(shot['background'])
+    description = ' '.join(x.strip() for x in [staging, *details, action] if x.strip())
+    description += _carried(m, shot) + _spoken(m, shot) + _one_take(m, shot)
+    lines.extend(["", "detailed_description:", "{STYLE}", "", "{WORLD}", "", f"[Shot 1] {description}",
+                  "", "overall_soundscape:", _soundscape(m, shot, sub), "", "non_diegetic_music:", "N/A"])
+    return "\n".join(lines)
 
 
 SUBJECT_NOUNS = r"(old woman|old man|young woman|young man|woman|man|girl|boy|lady|teenager|child|kid|baby|robot|creature|dog|cat|horse)"
@@ -5183,7 +5244,7 @@ def _one_take(m, shot):
         return (f" One continuous take from the first frame to the last: only <Subject {alone}> is in frame, the camera stays on "
                 f"<Subject {alone}>.")
     who = ("the place" if not chars else "<Subject 1>" if len(chars) == 1 else "<Subject 1> and <Subject 2>")
-    if re.search(STILL_CAM_RE, shot.get("camera") or "", re.I) and chars:
+    if _still_camera(shot.get("camera") or "") and chars:
         out = f" One continuous take from the first frame to the last; the camera keeps its position while {who} {'move' if len(chars) > 1 else 'moves'} in the frame."
         if STILL_WALK_SIZE:     # what a still camera visibly does to a walk: the people change size in the frame (A/B)
             act = str(shot.get("action", ""))
@@ -5202,7 +5263,17 @@ def _one_take(m, shot):
 
 
 STILL_WALK_SIZE = os.environ.get("H3R_STILL_WALK_SIZE", "0") == "1"
-STILL_CAM_RE = r"\b(fixed|static|locked[- ]off|locked|on a tripod|holds still|does not move|doesn't move|stationary)\b"
+STILL_CAM_RE = (r"\b(?:(?:fixed|locked)(?![- ](?:exposure|focus|white balance|focal length|aperture|distance|lens)\b)"
+                r"|static|tripod|holds still|does not move|doesn't move|stationary)\b")
+_CONTROL_LOCK = r"\b(?:(?:fixed|manual|locked)\s+{0}|{0}\s+(?:is\s+)?(?:fixed|manual|locked))\b"
+_EXPOSURE_LOCK_RE = re.compile(_CONTROL_LOCK.format("exposure"), re.I)
+_WHITE_BALANCE_LOCK_RE = re.compile(_CONTROL_LOCK.format(r"white\s+balance"), re.I)
+
+
+def _still_camera(camera):
+    # Ignore control settings only for motion detection; the prompt keeps the original camera text.
+    motion = _EXPOSURE_LOCK_RE.sub(" ", _WHITE_BALANCE_LOCK_RE.sub(" ", camera))
+    return re.search(STILL_CAM_RE, motion, re.I) is not None
 
 
 STANDIN_TEXT = os.environ.get("H3R_STANDIN_TEXT", "0") in ("1", "on", "yes", "true")   # A/B first: default off
@@ -5260,30 +5331,30 @@ def _standin_words(boxes):
             + (f", and in the {where(e)}, {tall(e)}, at the end." if where(s) != where(e) else f", and {tall(e)} at the end."))
 
 
-def _video_ref_text(shot):
-    """The THIS SHOT parts for a reference video, worded as in the tested jobs: acting (the text names no
-    movement, only 'performs the acting of <Video 1>'), layout ('the camera follows the layout of <Video 1>')."""
-    out = {"subject": "", "tag": "[reference generation]", "summary": "", "retention": "", "camera": "", "action": ""}
-    mode = (shot.get("video_ref") or {}).get("mode")
+def _video_ref_text(m, shot):
+    """Only Follow acting and Both route frames into H3. Layout alone is a ControlNet input."""
+    out = {"definitions": [], "retention": [], "tasks": ["reference generation"], "summary": "", "camera": "", "action": ""}
+    ref = shot.get("video_ref") or {}
+    mode = ref.get("mode")
     if mode in ("acting", "both"):
-        out.update(subject="<Video 1> is my acting reference.", tag="[video editing + reference generation]",
-                   summary=" Everything <Subject 1> does follows <Video 1>, while the face, hair and clothes are <Subject 1>'s own from "
-                           "<Picture 1> and <Picture 2>.",
-                   retention="\n\nretention_analysis:\n<Video 1>: fully_preserved - the movements and the timing.\n<Subject 1>: "
-                             "attribute_transfer - the face, hair and clothes from <Picture 1> and <Picture 2> on the person of <Video 1>.",
-                   action="<Subject 1> performs the acting of <Video 1>: the same movements and the same timing. ")
+        role = "movement and timing" + (", camera path and layout" if mode == "both" else "")
+        out["definitions"].append(f"<Video 1> supplies {role} for [Shot 1].")
+        out["retention"].append(f"<Video 1> ([Shot 1]): fully_preserved - {role}.")
+        out["summary"] = " <Subject 1> follows the performance in <Video 1> with the cast's own appearance."
+        out["action"] = "<Subject 1> performs the acting of <Video 1>: the same movements and the same timing. "
+        # _graft_voice_line switches off clip sound, even when the pin is just silence.
+        info = m.get("inputs", {}).get(ref.get("input"), {}).get("info", {})
+        if PIN_FILL == "off" and not shot.get("voice_line") and info.get("has_audio"):
+            out["tasks"].append("audio reference")
+            out["definitions"].append("<Audio 1> is the sound reference from <Video 1>.")
+            out["retention"].append("<Audio 1>: reference - sound texture and timing in [Shot 1].")
+            out["summary"] += " The sound follows <Audio 1>."
     if mode in ("layout", "both"):
-        out["camera"] = "The camera follows the layout of <Video 1>: "
-        out["summary"] += " The camera follows the layout of <Video 1>."
-        if mode == "layout":
-            out["subject"] = "<Video 1> is my layout reference: the camera move and where everything stands."
-        fw = (shot.get("video_ref") or {}).get("standin_words")
-        if STANDIN_TEXT and fw and len(shot.get("characters") or []) == 1:     # the text says what the control shows
-            out["action"] = fw + " " + out["action"]
-        cols = (shot.get("video_ref") or {}).get("figure_colors") or {}
-        if cols and False:   # live proof: the render sees GRAY figures (coloured ones leaked as a red ghost); colours are for the user only                        # each stand-in has its own colour, named in the prompt
-            out["subject"] = (out["subject"] + " " + " ".join(
-                f"<Subject {i + 1}> is the {cols[k]} figure in the layout." for i, k in enumerate(shot.get("characters", [])) if k in cols)).strip()
+        layout = "the layout of <Video 1>" if mode == "both" else "the supplied layout"
+        out["camera"] = f"The camera follows {layout}: "
+        out["summary"] += f" The camera path and spatial arrangement follow {layout}."
+        if STANDIN_TEXT and ref.get("standin_words") and len(shot["characters"]) == 1:
+            out["action"] = ref["standin_words"] + " " + out["action"]
     return out
 
 
@@ -5645,15 +5716,54 @@ def _beat(m, shot):
     return b
 
 
-def _prompt_layers(m, shot):
+def _shot_style(m, shot, world, refs):
+    """Suppress conflicting parts of known presets, never rewrite a custom look or the saved movie."""
+    style = m.get("style", "")
+    if style not in STYLE_PRESETS.values():
+        return style
+    camera = shot.get("camera") or ""
+    place = refs["place"] or {}
+    if re.search(r"\b\d+(?:\.\d+)?\s*mm\b", camera, re.I) or place.get("picture") in ("view", "pano"):
+        style = style.replace("a sharp 35 mm cinema lens with real depth of field", "real depth of field")
+        style = style.replace(" shot on a 24 mm lens", "").replace(" on a 26 mm wide phone lens", "")
+        style = style.replace(" on a 50 mm anamorphic cinema lens", "")
+    if _still_camera(camera):
+        style = style.replace("handheld documentary", "documentary").replace(" shot handheld", "")
+        style = style.replace(", slight camera sway", "").replace(", a little handheld wobble and quick reframes", "")
+    scene = " ".join([world, shot.get("world") or "", shot.get("background") or "", camera])
+    daylight = re.search(r"\b(?:daytime|daylight|morning|noon|midday|afternoon|sunlit|sunlight)\b", scene, re.I)
+    inside = re.search(r"\b(?:indoors?|interior|inside)\b", scene, re.I)
+    night = re.search(r"\b(?:night|nighttime|midnight|evening|dusk|dawn|sunset|after dark)\b", scene, re.I)
+    lighting = re.search(r"\b(?:moon\w*|neon|candle\w*|(?:back|spot|street|head|sky|fire|torch|flash|twi)?light(?:s|ing)?|"
+                         r"lamps?|lit|backlit|low[- ]key|silhouette\w*|exposure)\b", scene, re.I)
+    if daylight or inside:
+        style = style.replace("night exterior", "shot")
+    override_light = lighting or daylight or inside or refs["start"] or place
+    if override_light or night:
+        style = style.replace("one large soft key light with gentle fill and soft highlight roll-off", "soft highlight roll-off")
+        style = style.replace("natural daylight and ", "")
+    if override_light:
+        style = style.replace("streetlights and neon signs as the only light sources, soft bloom on the practicals, ", "")
+    auto_adjust = ", auto exposure and white balance that adjust as the light changes"
+    if refs["start"] or _EXPOSURE_LOCK_RE.search(camera):
+        style = style.replace(auto_adjust, "")
+    elif _WHITE_BALANCE_LOCK_RE.search(camera):
+        style = style.replace(auto_adjust, ", auto exposure that adjusts as the light changes")
+    return style
+
+
+def _prompt_layers(m, shot, refs=None):
     """Everything that goes into a shot's prompt, layer by layer, with the tool that changes each layer (a line that no
     visible field held survived 11 edits). full = what H3R-VIDEO gets (THIS SHOT with STYLE and WORLD filled in)."""
     blk = _blocking(m, shot) or {}
     lst = m.get("blocking", {}).get(_slug(shot.get("scene", "")), [])
     raw_beat = next((e["beat"] for e in lst if e.get("beat") and e["from"] - 1 == _shot_no(shot["id"])), "")
-    this = _this_shot(m, shot)
+    if refs is None:
+        refs = _preview_refs(m, shot)
+    this = _this_shot(m, shot, refs)
     world = _world(m, shot)
-    lay = {"style (whole movie)": {"text": m.get("style", ""), "change_with": "set_look(style=...)"},
+    style = _shot_style(m, shot, world, refs)
+    lay = {"style (whole movie)": {"text": style, "change_with": "set_look(style=...)"},
            "place (this shot)": {"text": shot.get("world", ""), "change_with": "edit_shot(place=...)"},
            "scene look": {"text": blk.get("look", ""), "change_with": "set_blocking(look=...)"},
            "scene state": {"text": _scene_state(m, shot), "change_with": "set_scene_state(scene, text, from_shot) ('' ends it)"},
@@ -5665,8 +5775,13 @@ def _prompt_layers(m, shot):
                                                        "change_with": "edit_shot"}}
     if raw_beat and not _beat(m, shot):
         lay["beat (a blocking change shown in this shot)"]["left_out"] = f"'{raw_beat}' names someone who is not in this shot"
+    if style != m.get("style", ""):
+        lay["style (whole movie)"]["left_out"] = "Preset defaults overridden by this shot or scene."
+    full = this.replace("{STYLE}", style).replace("{WORLD}", world)
+    drop = _drop_portraits(m, shot)
     return {"layers": {k: v for k, v in lay.items() if v["text"] or v.get("left_out")},
-            "full": this.replace("{STYLE}", m.get("style", "")).replace("{WORLD}", world)}
+            "style": style, "world": world, "this": this, "drop": drop,
+            "full": _backview_text(full) if drop else full}
 
 
 DEPTH_MOVE_RE = re.compile(r"\b((?:walk|run|com|head|mov|stroll)\w* (?:\w+ ){0,3}?(?:toward|towards|away from) (?:the )?(?:camera|lens|viewer)|"
@@ -5681,30 +5796,34 @@ def show_prompt(movie, shot):
     s = next((x for x in m["shots"] if x["id"] == str(shot).upper()), None)
     if not s:
         return {"ok": False, "error": f"no shot {shot}"}
-    p = _prompt_layers(m, s)
+    refs = _preview_refs(m, s)
+    p = _prompt_layers(m, s, refs)
     out_len = len(p["full"])
     # (show_prompt once listed only the character pictures, so a place picture the render does send looked
     # missing). The pictures in the order the render sends them; the place line the render adds to THIS SHOT.
     pics = []
     for k in s.get("characters", []):
         nm = (m.get("characters", {}).get(k) or {}).get("name", k)
-        dr = _drop_portraits(m, s)
+        dr = p["drop"]
         pics += [f"<Picture {len(pics) + 1}> {nm}: " + ("character sheet, top row only (full-body views, no close-ups)"
                                                         if dr and BACKVIEW == "d" else "character sheet")] + ([] if dr else [
                  f"<Picture {len(pics) + 2}> {nm}: " + ("seen from the back (cut from the sheet)" if _back_view(s) else "portraits")])
-    loc = _scene_location(m, s)                         # an existing location is used without the ERP LoRA too
-    pr = None if loc else _place_ref(m, s)
-    if loc:
-        pics.append(f"<Picture {len(pics) + 1}> the scene's 360 location, the camera view for this shot (made at render time)")
+    pr = refs["place"]
+    if pr and not pr.get("place_picture"):
+        pics.append(f"<Picture {len(pics) + 1}> planned 360 location {pr['picture']} (resolved at render time)")
     elif pr:
         pics.append(f"<Picture {len(pics) + 1}> place picture {os.path.basename(pr['image'])}")
-    else:
+    if refs["start"]:
+        pics.append(f"<Picture {len(pics) + 1}> " + ("first frame" if START_PIN else "opening reference"))
+    for prop in refs["props"]:
+        pics.append(f"<Picture {len(pics) + 1}> prop: {prop['name']}")
+    if not pr:
         pics.append("no place picture: the place comes from the text alone (make_place_picture with scene='"
                     + str(s.get("scene", "")) + "' gives every shot of the scene the same place)")
-    if _drop_portraits(m, s):       # H3R_BACKVIEW=c / d: the same numbers the render sends
-        p = dict(p, full=_backview_c({"225:102": {"inputs": {}}, "t": {"inputs": {"value": p["full"]}}})["t"]["inputs"]["value"])
+    line = pr["shot_text_addition"] if pr else ""
     return {"ok": True, "shot": s["id"], "prompt": p["full"], "layers": p["layers"], "characters": out_len, "pictures": pics,
-            **({"place_line": pr["shot_text_addition"]} if pr else {}),
+            **({"place_line": _backview_text(line) if p["drop"] else line} if line else {}),
+            **({"skipped_props": refs["skipped"]} if refs["skipped"] else {}),
             **({"too_long": f"{out_len} characters; H3 takes up to {H3_PROMPT_MAX}. Shorten the longest layer."} if out_len > H3_PROMPT_MAX else {}),
             "how": "Find the words that cause the problem in a layer, then change that layer with its tool. The style layer goes into every "
                    "shot of the movie: places and objects there show up everywhere."}
@@ -6806,6 +6925,11 @@ def _drop_portraits(m, shot):
     return BACKVIEW == "c" or _body_row_ref(m, shot["characters"][0])[0] is not None
 
 
+def _backview_text(s):
+    s = s.replace("<Picture 1> and <Picture 2>", "<Picture 1>")
+    return re.sub(r"<Picture (\d+)>", lambda mm: f"<Picture {int(mm.group(1)) - 1}>" if int(mm.group(1)) > 2 else mm.group(0), s)
+
+
 def _backview_c(api):
     """H3R_BACKVIEW=c: drop the portraits picture (ref_image_2 of the one character), move the later pictures down one number, in
     the graph and in every text of it (the subject line then names only <Picture 1>)."""
@@ -6818,13 +6942,10 @@ def _backview_c(api):
         if n > 2:
             r[f"ref_images.ref_image_{n - 1}"] = r.pop(k)
 
-    def fix(s):
-        s = s.replace("<Picture 1> and <Picture 2>", "<Picture 1>")
-        return re.sub(r"<Picture (\d+)>", lambda mm: f"<Picture {int(mm.group(1)) - 1}>" if int(mm.group(1)) > 2 else mm.group(0), s)
     for v in api.values():
         val = v.get("inputs", {}).get("value")
         if isinstance(val, str) and "<Picture" in val:
-            v["inputs"]["value"] = fix(val)
+            v["inputs"]["value"] = _backview_text(val)
     return api
 
 
@@ -6914,8 +7035,8 @@ def _aspect_ratio(a):
 def _graft_start_frame(api, image_name, picture_n):
     """Switch on H3R-VIDEO's START FRAME (group 4f) in an API template whose 4f image was bypassed: the picture goes in as the next
     free reference <Picture n> (after the cast and a location view, so their numbers stay), is pinned at frame 0 (220:134) and the
-    ImageExists switch (225:86) turns on the prompt line (225:92/83) and the 16-frame trim (227:164/166), as in the pack workflow."""
-    for k in ("220:134", "225:86", "225:82", "225:102"):
+    ImageExists switch (225:86) turns on the 16-frame trim (227:164/166), as in the pack workflow."""
+    for k in ("220:134", "225:86", "225:92", "225:102"):
         if k not in api:
             raise RuntimeError(f"template: node {k} for the start frame is missing")
     key = f"ref_images.ref_image_{int(picture_n)}"
@@ -6925,8 +7046,9 @@ def _graft_start_frame(api, image_name, picture_n):
     api["225:102"]["inputs"][key] = ["h3r_start", 0]
     api["220:134"]["inputs"]["image"] = ["h3r_start", 0]
     api["225:86"]["inputs"]["image"] = ["h3r_start", 0]
-    api["225:82"]["inputs"]["value"] = (f"subject_definitions:\n<Picture {int(picture_n)}> is the first frame of [Shot 1]: frame 0 is "
-                                        "exactly this image, the same place, people, clothes and light, then the shot plays on from it.\n")
+    # THIS SHOT already declares the correct picture. Skip the manual graph's Picture 1 insertion.
+    switch = api["225:92"]["inputs"]
+    switch["on_true"] = switch["on_false"]
     return api
 
 
@@ -7897,7 +8019,7 @@ def _line_seconds(text):
     return round(min(4.3, max(2.0, len(text.split()) / 2.8 + 0.9)), 1)   # H3R-VOICE rounds up (3.5 s -> 3.75 s); +0.3 s start
 
 
-def _render_once(m, shot, seed, out_dir):
+def _render_once(m, shot, seed, out_dir, prompt_log=None):
     chars = shot["characters"]
     if not LIVE:
         motion = bool(re.search(r"\b(walk|run|turn|dance|jump|step|move)", shot["action"].lower()))
@@ -7907,8 +8029,6 @@ def _render_once(m, shot, seed, out_dir):
     api = _video_template(max(1, len(chars)))
     if CREATOR_PORT != RENDER_PORT and _server_up(CBASE):
         _free(CBASE)                                     # the creator's H3-Image must not sit in memory next to the video model
-    _set(api, "STYLE", "value", m["style"])
-    _set(api, "WORLD", "value", _world(m, shot))
     _LAST_PLACE.clear()
     _sl = _scene_location(m, shot)
     try:
@@ -7924,25 +8044,21 @@ def _render_once(m, shot, seed, out_dir):
         loc_ref = _place_ref(m, shot)
         if loc_ref:
             _LAST_PLACE["with"] = f"place picture {'reverse' if shot.get('view') == 'reverse' else 'front'}"
+    refs = _shot_refs(m, shot, loc_ref)
+    parts = _prompt_layers(m, shot, refs)
     if loc_ref:
-        shot = dict(shot, _location_text=loc_ref["shot_text_addition"])
-        _LAST_PLACE["sent"] = {"picture": loc_ref.get("picture_n"), "line": loc_ref.get("shot_text_addition"),
+        line = loc_ref["shot_text_addition"]
+        _LAST_PLACE["sent"] = {"picture": loc_ref["picture_n"] - int(parts["drop"]),
+                               "line": _backview_text(line) if parts["drop"] else line,
                                "file": loc_ref.get("image")}
     elif _sl or (m.get("place_pictures") or {}).get(_slug(shot.get("scene", ""))):
         _LAST_PLACE.setdefault("note", "no place picture went in")
-    sp = shot.get("start_frame")
-    if sp and not START_PIN:
-        n_ = 2 * len(shot.get("characters", [])) + 1 + (1 if loc_ref else 0)
-        shot = dict(shot, _location_text=((shot.get("_location_text") or "") + f" The shot looks like <Picture {n_}>: the same "
-                                          "place, framing, people, clothes and light.").strip())
-    prefs = _prop_refs(m, shot, 2 * len(shot.get("characters", [])) + 1 + (1 if loc_ref else 0) + (1 if sp else 0))
-    pskip = next((p_["skipped"] for p_ in prefs if "skipped" in p_), None)
-    prefs = [p_ for p_ in prefs if "skipped" not in p_]
-    if prefs:
-        shot = dict(shot, _location_text=((shot.get("_location_text") or "") + " " + " ".join(p_["text"] for p_ in prefs)).strip())
+    prefs, pskip = refs["props"], refs["skipped"]
     if pskip:
-        LAST_PROP_NOTE[:] = [f"no free reference slot for {', '.join(pskip)} in {shot['id']} (9 pictures at most)"]
-    _set(api, "THIS SHOT", "value", _this_shot(m, shot))
+        LAST_PROP_NOTE[:] = [f"missing picture or no free slot for {', '.join(pskip)} in {shot['id']} (9 pictures at most)"]
+    _set(api, "STYLE", "value", parts["style"])
+    _set(api, "WORLD", "value", parts["world"])
+    _set(api, "THIS SHOT", "value", parts["this"])
     _set(api, "Seed", "value", int(seed))
     # a spoken shot renders at line + LINE_TAIL whatever the plan says (also plans made before this rule)
     length_s = _spoken_seconds(m["voice_lines"][shot["voice_line"]]) if shot.get("voice_line") and not os.environ.get(
@@ -8010,14 +8126,14 @@ def _render_once(m, shot, seed, out_dir):
         import h3r_location360 as hl
         hl.graft_location_ref(api, _upload(loc_ref["image"]), loc_ref["picture_n"])
     if sp and START_PIN:
-        _graft_start_frame(api, _upload(sp["file"]), 2 * len(chars) + 1 + (1 if loc_ref else 0))
+        _graft_start_frame(api, _upload(sp["file"]), refs["start"])
     elif sp:
         import h3r_location360 as hl
-        hl.graft_location_ref(api, _upload(sp["file"]), 2 * len(chars) + 1 + (1 if loc_ref else 0), node_id="h3r_start")
+        hl.graft_location_ref(api, _upload(sp["file"]), refs["start"], node_id="h3r_start")
     for p_ in prefs:
         import h3r_location360 as hl
         hl.graft_location_ref(api, _upload(p_["file"]), p_["n"], node_id=f"h3r_prop_{p_['n']}")
-    if _drop_portraits(m, shot):          # test H3R_BACKVIEW=c / d: no portraits picture in a shot seen from behind
+    if parts["drop"]:
         api = _backview_c(api)
     api, notes, stop = _fit_graph(api, m, shot.get("quality"), _available_models(BASE))
     LAST_RENDER_NOTES[:] = notes + LAST_PROP_NOTE
@@ -8118,6 +8234,8 @@ def _render_once(m, shot, seed, out_dir):
         _graft_voice_line(api, _upload(track))
         if sp and START_PIN:
             api["222:142"]["inputs"]["frame_idx"] = START_TRIM_FRAMES     # the line starts where the kept picture starts
+    if prompt_log is not None:
+        prompt_log[seed] = {"prompt_sent": parts["full"], "layers": parts["layers"]}
     files, secs = _queue_and_wait(api)
     vids = [f for f in files if f["filename"].endswith(".mp4")]
     # Live layout proof (and the layout test): LoadVideo reports its INPUT (the reference / layout clip) as an output too, and the
@@ -10289,6 +10407,7 @@ def _render_shot_once(movie, shot, seed=101, versions=1):
     out_dir = os.path.join(_mdir(movie), "shots", s["id"])
     s["last_seed"] = seed
     tries, kept = [], None
+    prompt_log = {}
     lock = _inside(_sysf("render.lock"))
     _make_home()
     json.dump({"pid": os.getpid(), "movie": movie, "shot": s["id"], "since": _now()}, open(lock, "w", encoding="utf-8"))
@@ -10301,7 +10420,7 @@ def _render_shot_once(movie, shot, seed=101, versions=1):
             _progress(m, {"state": "rendering", "shot": s["id"], "take": attempt + 1, "seed": sd, "started": _now(),
                           "est_end": (dt.datetime.now() + dt.timedelta(seconds=_secs(s["quality"], s["seconds"]))).strftime("%Y-%m-%d %H:%M")})
             t_take = time.time()            # the user's whole wait for a take (render + checks + look), not only ComfyUI's part
-            clip, secs, recipe = _render_once(m, s, sd, out_dir)
+            clip, secs, recipe = _render_once(m, s, sd, out_dir, prompt_log)
             _pose_used = dict(_LAST_POSE)
             _place_used = dict(_LAST_PLACE)
             c0 = m["characters"][s["characters"][0]] if s["characters"] else None
@@ -10446,19 +10565,8 @@ def _render_shot_once(movie, shot, seed=101, versions=1):
             kept = next((t for t in s.get("takes", []) if t.get("clip") == s["kept"]), kept)
     _log(m, f"shot {s['id']}: {len(tries)} take(s), {'kept s' + str(kept['seed']) if kept else 'failed'}")
     _save(m)
-    try:                       # every render log holds the exact prompt sent (and its layers)
-        _pl = _prompt_layers(_load(movie), s)
-        _pl_entry = {"prompt_sent": _pl["full"], "layers": _pl["layers"]}
-    except Exception as e:
-        _pl_entry = {"prompt_sent": None, "error": str(e)}
-    # prompt_sent is rebuilt from the shot after the render; the place line that really went in is added back
-    def _sent(t_):
-        e_ = {**t_, **_pl_entry}
-        line_ = (t_.get("place_sent") or {}).get("line")
-        if line_ and e_.get("prompt_sent"):
-            e_["prompt_sent"] = e_["prompt_sent"] + " " + line_
-        return e_
-    details = _detail_log(movie, f"render_{s['id']}", [_sent(t) for t in tries])
+    # Keep the submitted text per take, including any fallback from a failed location projection.
+    details = _detail_log(movie, f"render_{s['id']}", [{**t, **prompt_log.get(t['seed'], {})} for t in tries])
     _progress(m, {"state": "idle", "last_shot": s["id"], "last_result": ("kept s" + str(kept["seed"])) if kept else "failed", "time": _now()})
     out = {"ok": bool(kept), "shot": s["id"], "takes": [_short_take(t) for t in tries], "kept": kept["clip"] if kept else None,
            "kept_seed": kept["seed"] if kept else None, "details": details,
@@ -13602,6 +13710,12 @@ def _location_ref(m, shot, out_dir):
     mm = re.search(r"(\d{2,3})\s*mm", shot.get("camera") or "")
     if mm and float(mm.group(1)) >= hl.MIN_FOCAL:      # the shot's own lens, so the camera text and the view's lens line agree
         f = float(mm.group(1))
+    if out_dir is None:
+        _, focal = hl.shot_params(kk, yaw, f)
+        n = 2 * len(chars) + 1
+        picture = shot.get("location_picture") or "view"
+        sentence = hl.pano_reference_sentence if picture == "pano" else hl.reference_sentence
+        return {"picture_n": n, "picture": picture, "shot_text_addition": sentence(n, focal) + " " + hl.lens_line(focal)}
     v = hl.shot_location_ref(loc["location_json"], shot.get("location_shot") or k, n_char_refs=2 * len(chars), yaw=yaw,
                              focal_mm=f, out=os.path.join(out_dir, f"{shot['id']}_location.png"),
                              picture=shot.get("location_picture") or "view")
@@ -14730,26 +14844,46 @@ CAMERA_CHANGE_RE = re.compile(r"\b(?:framing|closer|close-?up|wider|zoom\w*|came
                               r"full body|medium shot|wide shot|fills? the frame|perspective|angle)\b", re.I)
 
 
-def _edit_prompt(change, kind, has_face, char_names=None, big=False):
-    ch = str(change).strip().rstrip(".")
-    refs, n = "", 2
-    for name, cnt in char_names or []:
-        pics = " and ".join(f"<Picture {n + i}>" for i in range(cnt))
-        refs += f" {name} looks exactly as in {pics} (face, hair, clothes)."
-        n += cnt
-    sheet = (" <Picture 1> is a character sheet: the change applies to the person in every view of the sheet; the layout, the "
-             "views, the poses and the white background stay." if kind == "sheet" else "")
-    face = " The person has the same face as in <Picture 2>." if has_face else ""
-    if big and CAMERA_CHANGE_RE.search(ch):   # "the reference should only be a rough reference of the general
-        # scene. prompt for the perspective change" - two edits that said "keep everything" kept the old framing
-        return (f"A new photo of the scene in <Picture 1> from a new camera position: {ch}.{refs} <Picture 1> is only a rough "
-                "reference for the people, their clothes, the place and the light; the camera, framing and perspective are new "
-                "as described. A photo.")
-    if big:                      # a new pose of the same still: people, clothes, place and light stay
-        return (f"Edit <Picture 1>: {ch}.{refs} The same people with the same faces, hair and clothes, in the same place with the same "
-                "light and the same objects as in <Picture 1>; only what the change names is different. A photo.")
-    return (f"Edit <Picture 1>: {ch}.{sheet}{face}{refs} Everything else stays exactly as in <Picture 1>: the same people, faces, hair, "
-            "poses, clothes, place, light, framing and camera. A photo.")
+def _edit_prompt(change, kind, has_face, char_names=None, big=False, restoration=False):
+    """Native H3-Image caption: define the wired sources, their roles, then the visible result."""
+    ch = " ".join(line.strip() for line in str(change).strip().splitlines() if line.strip())
+    # Only recast unambiguous prop removal with a stated surface continuation; pass other edits through.
+    removal = re.fullmatch(
+        r"(?:remove|erase|delete|take out) ((?:the|a|an) "
+        r"(?:bench|chair|stool|table|sofa|couch|lamp|vase|box|crate|rug|mat));\s*"
+        r"(the (?:[\w-]+ )*(?:boards|planks|floor|flooring|tiles|wall|pavement|carpet|grass|surface) "
+        r"(?:continues?|extends?) there)", ch.rstrip("."), re.I)
+    if removal:
+        ch = f"In the area formerly occupied by {removal[1]}, {removal[2]}"
+    base = "character sheet" if kind == "sheet" else "source image"
+    definitions = [f"The {base} in <Picture 1> is <Subject 1>."]
+    relationships = []
+    if has_face:
+        definitions.append("The facial identity in <Picture 2> is <Subject 2>.")
+        relationships.append("<Subject 2> supplies facial identity alone to the person in every view.")
+    n = 2 + int(has_face)
+    for name, count in char_names or []:
+        pictures = " and ".join(f"<Picture {i}>" for i in range(n, n + count))
+        label = f"<Subject {len(definitions) + 1}>"
+        definitions.append(f"The identity of {name} in {pictures} is {label}.")
+        relationships.append(f"{label} supplies {name}'s identity in the new view; the scene supplies pose and lighting.")
+        n += count
+    if big and CAMERA_CHANGE_RE.search(ch):
+        overview = ("The target image shows a new view of the scene. <Subject 1> is a weak reference for the people, "
+                    "clothes, place and light; the camera position, framing and perspective follow the new view.")
+    elif big:
+        overview = ("The target image shows the new pose. <Subject 1> is partially preserved; the same people, clothes, "
+                    "setting and lighting remain as the pose, contact and shadows change.")
+    elif kind == "sheet":
+        overview = ("The target image shows the updated character in every view. <Subject 1> is partially preserved; "
+                    "the sheet layout, poses and background remain consistent across the change.")
+    elif restoration:
+        overview = ("The target image is a faithful restoration. <Subject 1> is partially preserved; original identity, "
+                    "age, expression, gaze, pose, composition and exposure remain intact outside the specified repair.")
+    else:
+        overview = ("The target image shows a local change to <Subject 1>. <Subject 1> is partially preserved; "
+                    "the framing, lighting and surrounding detail remain consistent outside the changed area.")
+    return " ".join([*definitions, overview, *relationships, _sentence(ch)])
 
 
 def _vision_edit(m, change, picture, kind, seed, edit_id, want_people=None):
@@ -14837,11 +14971,12 @@ def edit_picture(movie, change, picture=None, character=None, seed=101, target_m
     if target_mp is not None and (min(W, H) < 256 or max(W, H) > 16384):
         return {"ok": False, "error": f"target_mp gives {W}x{H} at this aspect ratio; each side must be 256 to 16384 pixels."}
     details = {"target_mp": target_mp, "render_size": [W, H]} if target_mp is not None else {}
+    source_path = os.path.normcase(os.path.abspath(src))
+    restoration = kind == "picture" and any(
+        item.get("kind") == "restoration" and os.path.normcase(os.path.abspath(item["file"])) == source_path
+        for item in m.get("inputs", {}).values())
     if pixel_drift_fix is None:
-        source_path = os.path.normcase(os.path.abspath(src))
-        pixel_drift_fix = kind == "picture" and any(
-            item.get("kind") == "restoration" and os.path.normcase(os.path.abspath(item["file"])) == source_path
-            for item in m.get("inputs", {}).values())
+        pixel_drift_fix = restoration
     face = None
     if kind == "sheet":
         c = m["characters"][key]
@@ -14859,7 +14994,7 @@ def edit_picture(movie, change, picture=None, character=None, seed=101, target_m
                 char_refs += got
                 char_names.append((c.get("name", k), len(got)))
     big = kind == "still" and bool(POSE_CHANGE_RE.search(ch))
-    prompt = _edit_prompt(ch, kind, bool(face), char_names, big)
+    prompt = _edit_prompt(ch, kind, bool(face), char_names, big, restoration)
     edits = m.setdefault("edits", [])
     eid = f"E{len(edits) + 1}"
     want_people = None
