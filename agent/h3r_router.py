@@ -14,6 +14,32 @@ class HandoffError(RuntimeError):
     pass
 
 
+# None means unmanaged (try legacy discovery). A stopped managed server must not fall through.
+STOPPED = object()
+
+
+def _stopped(port, pid, created):
+    """Hermes can leave server.json behind. A failed HTTP request alone never proves shutdown."""
+    import psutil
+    if type(pid) is not int or pid <= 0 or type(created) not in (int, float) or not created > 0:
+        raise HandoffError('Invalid Hermes router process identity')
+    try:
+        try:
+            if psutil.Process(pid).create_time() == created:
+                return False  # still live: Router must verify the socket owner before sending anything
+        except psutil.NoSuchProcess:
+            pass  # exited; a reused PID with a different start time also reaches here
+        # Do not ignore a surviving model worker or a replacement server on the same port.
+        for proc in psutil.process_iter(['name', 'ppid']):
+            if proc.info['ppid'] == pid and (proc.info['name'] or '').lower() in ('', 'llama-server', 'llama-server.exe'):
+                raise HandoffError('Hermes router exited but a model worker may still be running')
+        if any(c.status == psutil.CONN_LISTEN and c.laddr.port == port for c in psutil.net_connections('tcp')):
+            raise HandoffError('Hermes router identity changed')
+        return True
+    except (OSError, psutil.Error, OverflowError, ValueError):
+        raise HandoffError('Could not verify Hermes router process state') from None
+
+
 def managed(port):
     if not port:
         return None
@@ -29,7 +55,10 @@ def managed(port):
             raise HandoffError('Invalid Hermes runtime state')
         if state.get('base_url') != f'http://127.0.0.1:{port}/v1' or not state.get('api_key'):
             continue
-        return Router(path, port, state.get('pid'), state.get('create_time'))
+        pid, created = state.get('pid'), state.get('create_time')
+        if _stopped(port, pid, created):
+            return STOPPED
+        return Router(path, port, pid, created)
     return None
 
 
@@ -78,8 +107,11 @@ class Router:
 
 
 def models(data):
-    rows = (data.get('data') or data.get('models')) if isinstance(data, dict) else None
-    if not isinstance(rows, list) or not rows:
+    # An explicitly empty catalogue is valid. Missing or malformed status is not.
+    rows = data.get('data') if isinstance(data, dict) else None
+    if isinstance(data, dict) and 'models' in data and (rows is None or rows == []):
+        rows = data['models']
+    if not isinstance(rows, list):
         raise HandoffError('Missing router model list')
     result = {}
     for row in rows:
@@ -104,10 +136,10 @@ def pause(request, free_gb, timeout=30):
 
 def _pause(request, free_gb, timeout):
     global _pending
-    if request is None:
+    if request is None or request is STOPPED:
         if _pending is not None:
             raise HandoffError('Lost router during VRAM verification')
-        return None
+        return None if request is None else False
     states = models(request('/models'))
     active = [name for name, status in states.items() if status != 'unloaded']
     if not active:

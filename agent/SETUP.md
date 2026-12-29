@@ -89,6 +89,12 @@ that runs in **router mode** (several models; the port is read from Hermes' `con
 server. A plain single-model llama-server cannot be unloaded (the studio never restarts it): on smaller cards, stop it yourself during long
 renders, or use Ollama. Set `H3R_LLAMACPP_PORT=0` if nothing should be sent to llama-server. With one fixed model (`-m`) the chat model stays loaded and the studio says so once; on a computer with 64 GB of RAM a smaller context (`--ctx-size`) leaves more room for renders. With `--api-key-file` the studio never reads the key, so it cannot pause the chat model: it says so once and offers a smaller context window or a shorter idle unload in the agent; render anyway only as a last choice, at the user's own request (it can freeze the computer). The context window sets the chat model's size in memory (a very large window can make a 35B model hold about 38 GB); on a computer that also renders, set a fixed, smaller window in the agent's settings.
 
+**Hermes-managed llama.cpp (shared GPU).** A saved router address can outlive the server. Studio skips the handoff when
+the recorded process is gone and no worker or listener remains. A live router gets a read-only model check first. With
+no loaded model there is nothing to unload. Only a single loaded model with idle slots can be paused; the render waits
+for confirmed VRAM release. If the router is busy or cannot be verified, wait and check Studio status again. Changing
+the chat provider alone does not tell you whether another profile still has a local model loaded.
+
 **Chat models we ran with the studio (measured; no smaller model was tested).**
 - Qwen4 35B-A3B (Q4_K_M, a file of about 37 GB) in Ollama with a 64k context, on a computer with a 96 GB graphics card: the model
   the studio was tested with. When the agent raised its context window to about 500k tokens, the model held about 38 GB.

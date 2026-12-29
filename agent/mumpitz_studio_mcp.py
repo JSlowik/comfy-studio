@@ -1066,8 +1066,13 @@ def _managed_pause(port):
         raise MemoryFloorError(str(exc)) from None
 
 
+def _llama_model_status(item):
+    status = item.get("status")
+    return str((status.get("value") if isinstance(status, dict) else status) or "").lower()
+
+
 def _llama_state():
-    """llama-server's chat model: {"router": bool, "loaded": bool, "ids": [...]}, or None when no llama-server answers. A server
+    """No server: None. Transition or unverified router: loaded=None, not proof of a loaded model or a key challenge. A server
     without router mode (one fixed model, -m) lists its model without a status: it is loaded and cannot be unloaded from here."""
     lp = _llama_port()
     if not lp:
@@ -1075,9 +1080,11 @@ def _llama_state():
     import h3r_router
     try:
         router = h3r_router.managed(lp)
+        if router is h3r_router.STOPPED:
+            return None
         j = router('/models') if router else json.loads(_http(f"http://127.0.0.1:{lp}/models", timeout=10))
     except h3r_router.HandoffError:
-        return {"router": True, "loaded": True, "ids": [], "keyed": True}
+        return {"router": True, "loaded": None, "ids": []}
     except Exception as e:  # noqa: BLE001
         # Never send managed credentials to an unrelated keyed server.
         if getattr(e, "code", None) in (401, 403) or re.match(r"HTTP 40[13]\b", str(e)):   # _http: "HTTP 401 from :port/models"
@@ -1086,12 +1093,11 @@ def _llama_state():
     items = [x for x in (j.get("data") or j.get("models") or []) if isinstance(x, dict)]
     if not items:
         return None
-    sts = []
-    for x in items:
-        st = x.get("status")
-        sts.append(str((st.get("value") if isinstance(st, dict) else st) or "").lower())
+    sts = [_llama_model_status(x) for x in items]
     router = any(sts)
-    return {"router": router, "loaded": (any(s in ("loaded", "loading") for s in sts) if router else True),
+    if any(s in ("loading", "unloading") for s in sts):
+        return {"router": True, "loaded": None, "ids": []}
+    return {"router": router, "loaded": not router or "loaded" in sts,
             "ids": [x.get("id") or x.get("model") or x.get("name") for x in items]}
 
 
@@ -1104,7 +1110,7 @@ def _chat_model():
     ls = _llama_state()
     if ls is not None:
         return {"server": "llama-server", "loaded": ls["loaded"], "size": _llama_size_gb() if ls["loaded"] else None,
-                "can_unload": ls["router"] and not ls.get("keyed"),
+                "can_unload": ls["router"] and ls["loaded"] is not None and not ls.get("keyed"),
                 "router": ls["router"], "keyed": bool(ls.get("keyed"))}
     return None
 
@@ -1164,12 +1170,13 @@ def _unload_llamacpp():
         j = json.loads(_http(f"http://127.0.0.1:{lp}/models", timeout=10))
     except Exception:
         return False                                 # not running, or not in router mode (404)
+    items = j.get("data") or j.get("models") or []
+    if any(_llama_model_status(x) in ("loading", "unloading") for x in items):
+        raise MemoryFloorError("llama-server is busy changing models; retry when idle")
     ok = False
-    for x in (j.get("data") or j.get("models") or []):
-        st = x.get("status")
-        st = st.get("value") if isinstance(st, dict) else st
+    for x in items:
         mid = x.get("id") or x.get("model") or x.get("name")
-        if mid and str(st or "").lower() in ("loaded", "loading"):     # only models the router says are loaded
+        if mid and _llama_model_status(x) == "loaded":
             try:
                 _http(f"http://127.0.0.1:{lp}/models/unload", data={"model": mid}, timeout=60)
                 ok = True
@@ -2133,7 +2140,7 @@ def _llm_room_inner(kind, base=None, api=None):
             _stop = _mem_stop(kind, room, what, cm, False, _sneed)
             if _stop:
                 raise MemoryFloorError(_stop)
-            return None                              # the chat model's server answers and holds nothing: nothing to free
+            return None                              # nothing confirmed to free; the managed pre-submit check still runs
         pause = _PAUSE["mode"] in ("next", "session")
         if _PAUSE["mode"] == "next":
             _PAUSE["mode"] = None
@@ -8265,7 +8272,8 @@ def _memory_status():
                                  "size_gb": cm.get("size") or _LLM_SIZE.get("gb"), "can_pause": cm["can_unload"],
                                  **({"router": cm.get("router")} if cm["server"] == "llama-server" else {})}
             if not cm["can_unload"]:
-                mem["chat_model"]["why_not"] = ("the server asks for a key the studio does not read" if cm.get("keyed") else
+                mem["chat_model"]["why_not"] = ("router state is changing or could not be verified" if cm["loaded"] is None else
+                                                "the server asks for a key the studio does not read" if cm.get("keyed") else
                                                 "llama-server runs one fixed model (no router mode)")
             win = _chat_window()                        # (no window was shown for a keyed llama-server)
             if win:
